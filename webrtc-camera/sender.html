@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8">
+  <title>CamView — PC 发送端 (WebRTC)</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #1a1a2e;
+      color: #eee;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 32px 20px;
+      gap: 20px;
+    }
+    h2 { color: #00d4ff; font-size: 1.4rem; letter-spacing: 0.5px; }
+
+    #statusBar {
+      padding: 10px 24px;
+      border-radius: 24px;
+      background: #0f3460;
+      min-width: 320px;
+      text-align: center;
+      font-size: 0.95rem;
+      transition: background 0.3s;
+    }
+    #statusBar.connected { background: #155724; color: #d4edda; }
+    #statusBar.waiting   { background: #7a5500; color: #ffe7a0; }
+    #statusBar.error     { background: #6b1a1a; color: #ffcdd2; }
+
+    video {
+      width: 640px; max-width: 100%;
+      border-radius: 14px;
+      background: #000;
+      aspect-ratio: 16/9;
+      object-fit: cover;
+    }
+
+    .btn-row { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+    button {
+      padding: 10px 28px;
+      border: none; border-radius: 10px;
+      background: #00d4ff; color: #000;
+      font-size: 15px; font-weight: 600;
+      cursor: pointer; transition: opacity 0.2s;
+    }
+    button:hover:not(:disabled) { opacity: 0.85; }
+    button:disabled { background: #444; color: #888; cursor: default; }
+    button.danger { background: #e53935; color: #fff; }
+
+    .controls-row {
+      display: flex; gap: 16px; align-items: center;
+      flex-wrap: wrap; justify-content: center;
+      font-size: 0.88rem; color: #aaa;
+    }
+    .controls-row label { display: flex; align-items: center; gap: 6px; }
+    .controls-row select {
+      background: #0f3460; color: #eee; border: 1px solid #00d4ff44;
+      border-radius: 6px; padding: 3px 8px; font-size: 0.88rem;
+    }
+
+    #stats {
+      font-size: 0.8rem; color: #00d4ff99;
+      min-height: 1.2em; text-align: center;
+    }
+
+    #qrSection {
+      display: flex; flex-direction: column; align-items: center;
+      gap: 10px; padding: 20px 28px;
+      background: #0f3460;
+      border-radius: 16px;
+      border: 1px solid rgba(0,212,255,0.2);
+      min-width: 240px;
+    }
+    #qrSection h3 { color: #00d4ff; font-size: 0.95rem; font-weight: 600; }
+    #qrSection p  { font-size: 0.78rem; color: #aaa; text-align: center; max-width: 190px; }
+    #qrCanvas { border-radius: 8px; background: #fff; padding: 8px; }
+    #qrUrl { font-size: 0.72rem; word-break: break-all; color: #7af; max-width: 180px; text-align: center; }
+
+    .layout {
+      display: flex;
+      gap: 28px;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      justify-content: center;
+      width: 100%;
+      max-width: 760px;
+    }
+    .main-col { display: flex; flex-direction: column; gap: 14px; align-items: center; flex: 1; min-width: 280px; }
+  </style>
+</head>
+<body>
+  <h2>📷 CamView — PC 摄像头发送端 (WebRTC)</h2>
+  <div id="statusBar">正在连接服务器...</div>
+
+  <div class="layout">
+    <div class="main-col">
+      <video id="localVideo" autoplay muted playsinline></video>
+
+      <div class="controls-row">
+        <label>
+          分辨率
+          <select id="resSelect">
+            <option value="1280x720">720p</option>
+            <option value="1920x1080">1080p</option>
+            <option value="640x480">480p（最快）</option>
+          </select>
+        </label>
+        <label>
+          帧率
+          <select id="fpsSelect">
+            <option value="30">30 fps</option>
+            <option value="60">60 fps</option>
+            <option value="15">15 fps</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="btn-row">
+        <button id="startBtn" onclick="startCamera()">开启摄像头</button>
+        <button id="streamBtn" onclick="startStream()" disabled>开始推流</button>
+        <button id="stopBtn" class="danger" onclick="stopStream()" disabled>停止推流</button>
+      </div>
+
+      <div id="stats"></div>
+    </div>
+
+    <div id="qrSection">
+      <h3>📱 App 连接信息</h3>
+      <canvas id="qrCanvas" width="160" height="160"></canvas>
+      <p id="qrUrl"></p>
+      <p>在 CamView App 中<br>输入上方 IP 和端口 <b>3000</b></p>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"
+          onerror="console.warn('QR lib not loaded')"></script>
+  <script>
+  // ── 二维码 ────────────────────────────────────────────────────────────────
+  function drawQR(url) {
+    document.getElementById('qrUrl').textContent = url;
+    try {
+      if (typeof qrcode === 'undefined') {
+        const canvas = document.getElementById('qrCanvas');
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 160, 160);
+        ctx.fillStyle = '#333'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('服务器地址:', 80, 65);
+        ctx.fillText(url, 80, 85);
+        return;
+      }
+      const qr = qrcode(0, 'M');
+      qr.addData(url); qr.make();
+      const canvas = document.getElementById('qrCanvas');
+      const cellSize = Math.floor(144 / qr.getModuleCount());
+      canvas.width = canvas.height = cellSize * qr.getModuleCount() + 16;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#000';
+      for (let r = 0; r < qr.getModuleCount(); r++)
+        for (let c = 0; c < qr.getModuleCount(); c++)
+          if (qr.isDark(r, c))
+            ctx.fillRect(c * cellSize + 8, r * cellSize + 8, cellSize, cellSize);
+    } catch(e) { console.warn('QR error:', e); }
+  }
+
+  drawQR(`${location.hostname}:${location.port}`);
+
+  // ── WebSocket 信令 ────────────────────────────────────────────────────────
+  const STUN = {
+    iceServers: [
+      { urls: 'stun:stun.qq.com:3478' },
+      { urls: 'stun:stun.miwifi.com:3478' },
+    ]
+  };
+
+  let ws = null;
+  let pc = null;
+  let localStream = null;
+  let receiverReady = false;
+  let statsInterval = null;
+
+  function connectWS() {
+    ws = new WebSocket(`ws://${location.host}`);
+
+    ws.onopen = () => {
+      setStatus('已连接服务器，等待手机接入...', 'waiting');
+      ws.send(JSON.stringify({ type: 'register', role: 'sender' }));
+    };
+
+    ws.onmessage = async ({ data }) => {
+      let msg;
+      try { msg = JSON.parse(data); } catch { return; }
+
+      if (msg.type === 'receiver_ready') {
+        receiverReady = true;
+        setStatus('手机已就绪！点击"开始推流"', 'waiting');
+        if (localStream) document.getElementById('streamBtn').disabled = false;
+
+      } else if (msg.type === 'answer') {
+        if (pc) {
+          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          console.log('[WebRTC] 已设置远端 SDP answer');
+        }
+
+      } else if (msg.type === 'ice') {
+        if (pc && msg.candidate) {
+          await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+        }
+
+      } else if (msg.type === 'sender_disconnected') {
+        // 服务器通知发送方断开（不应收到，忽略）
+      }
+    };
+
+    ws.onerror = () => setStatus('WebSocket 连接失败，请确认服务器已启动', 'error');
+    ws.onclose = () => {
+      setStatus('服务器连接断开，3 秒后重连...', 'error');
+      receiverReady = false;
+      setTimeout(connectWS, 3000);
+    };
+  }
+  connectWS();
+
+  // ── 摄像头 ────────────────────────────────────────────────────────────────
+  async function startCamera() {
+    const [w, h] = document.getElementById('resSelect').value.split('x').map(Number);
+    const fps = parseInt(document.getElementById('fpsSelect').value);
+    try {
+      localStream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: fps } },
+        audio: false,
+      });
+      document.getElementById('localVideo').srcObject = localStream;
+      document.getElementById('startBtn').disabled = true;
+      if (receiverReady) {
+        document.getElementById('streamBtn').disabled = false;
+        setStatus('手机已就绪！点击"开始推流"', 'waiting');
+      } else {
+        setStatus('摄像头已开启，等待手机接入...', 'waiting');
+      }
+    } catch (e) {
+      setStatus('摄像头获取失败: ' + e.message, 'error');
+    }
+  }
+
+  // ── WebRTC 推流 ───────────────────────────────────────────────────────────
+  async function startStream() {
+    if (!localStream || !receiverReady) return;
+
+    // 清理旧连接
+    if (pc) { pc.close(); pc = null; }
+
+    pc = new RTCPeerConnection(STUN);
+
+    // 添加视频轨道到 PeerConnection
+    localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+
+    // 将本端 ICE candidate 通过信令发给接收方
+    pc.onicecandidate = ({ candidate }) => {
+      if (candidate) {
+        ws.send(JSON.stringify({ type: 'ice', target: 'receiver', candidate }));
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      console.log('[WebRTC] 连接状态:', pc.connectionState);
+      if (pc.connectionState === 'connected') {
+        setStatus('WebRTC P2P 直连成功 ✅', 'connected');
+        startStats();
+      }
+      if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+        setStatus('连接断开', 'error');
+        stopStats();
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      console.log('[WebRTC] ICE 状态:', pc.iceConnectionState);
+    };
+
+    // 创建并发送 offer
+    const offer = await pc.createOffer({
+      offerToReceiveVideo: false,
+      offerToReceiveAudio: false,
+    });
+    await pc.setLocalDescription(offer);
+
+    // 限制最大码率 2 Mbps，局域网内清晰流畅
+    const videoSender = pc.getSenders().find(s => s.track?.kind === 'video');
+    if (videoSender) {
+      const params = videoSender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+      params.encodings[0].maxBitrate = 2_000_000;
+      await videoSender.setParameters(params);
+    }
+
+    ws.send(JSON.stringify({ type: 'offer', sdp: pc.localDescription }));
+
+    document.getElementById('streamBtn').disabled = true;
+    document.getElementById('stopBtn').disabled = false;
+    setStatus('正在建立 WebRTC 连接...', 'waiting');
+  }
+
+  function stopStream() {
+    if (pc) { pc.close(); pc = null; }
+    stopStats();
+    document.getElementById('stopBtn').disabled = true;
+    document.getElementById('streamBtn').disabled = false;
+    setStatus('推流已停止', 'waiting');
+  }
+
+  // ── 统计信息（WebRTC Stats API）────────────────────────────────────────────
+  function startStats() {
+    stopStats();
+    statsInterval = setInterval(async () => {
+      if (!pc) return;
+      const stats = await pc.getStats();
+      let bytesSent = 0, framesSent = 0, fps = 0;
+      stats.forEach(report => {
+        if (report.type === 'outbound-rtp' && report.kind === 'video') {
+          bytesSent = report.bytesSent || 0;
+          framesSent = report.framesSent || 0;
+          fps = report.framesPerSecond || 0;
+        }
+      });
+      const kbps = Math.round(bytesSent / 1024);
+      document.getElementById('stats').textContent =
+        `帧率: ${fps.toFixed(0)} fps  |  已发送: ${kbps} KB  |  总帧数: ${framesSent}`;
+    }, 1000);
+  }
+
+  function stopStats() {
+    clearInterval(statsInterval);
+    statsInterval = null;
+    document.getElementById('stats').textContent = '';
+  }
+
+  function setStatus(text, cls) {
+    const el = document.getElementById('statusBar');
+    el.textContent = text;
+    el.className = cls || '';
+  }
+  </script>
+</body>
+</html>

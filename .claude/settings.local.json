@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(flutter run:*)",
+      "Bash(adb logcat:*)",
+      "Bash(netstat -ano)",
+      "Bash(findstr \":3000\")"
+    ]
+  }
+}
